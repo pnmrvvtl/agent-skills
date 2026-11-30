@@ -3,39 +3,86 @@
   "title": "Design parity spec",
   "description": "Maps a normalized design tree (scripts/extract.mjs) onto a page, for scripts/verify.mjs. Written before implementation and committed as design/<feature>.spec.json. Every exception it grants carries a reason, and the gate prints them all.",
   "type": "object",
-  "required": ["tree", "rootSelector", "nodes"],
+  "required": [
+    "tree",
+    "rootSelector",
+    "nodes"
+  ],
   "$defs": {
     "nodes": {
       "type": "object",
       "description": "Keyed by design node id. Every node the tree marks required must appear here, mapped or n/a.",
       "additionalProperties": {
         "oneOf": [
-          { "type": "string", "description": "CSS selector, resolved inside the root. ':scope' is the root; 'document:<css>' resolves from the document." },
+          {
+            "type": "string",
+            "description": "CSS selector, resolved inside the root. ':scope' is the root; 'document:<css>' resolves from the document."
+          },
           {
             "type": "object",
-            "required": ["selector"],
+            "required": [
+              "selector"
+            ],
             "properties": {
-              "selector": { "type": "string" },
+              "selector": {
+                "type": "string"
+              },
               "skip": {
                 "type": "object",
                 "description": "Checks not run for this node, each with its reason: geometry, fill, radius, opacity, fontSize, fontWeight, lineHeight, letterSpacing.",
-                "additionalProperties": { "type": "string", "minLength": 1 }
+                "additionalProperties": {
+                  "type": "string",
+                  "minLength": 1
+                }
               },
               "expect": {
                 "type": "object",
                 "description": "Values the page must have instead of the design's, e.g. a calibrated font weight, each with its reason.",
                 "additionalProperties": {
                   "type": "object",
-                  "required": ["v", "reason"],
-                  "properties": { "v": {}, "reason": { "type": "string", "minLength": 1 } }
+                  "required": [
+                    "v",
+                    "reason"
+                  ],
+                  "properties": {
+                    "v": {},
+                    "reason": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
                 }
+              },
+              "axes": {
+                "type": "array",
+                "items": {
+                  "enum": [
+                    "x",
+                    "y",
+                    "width",
+                    "height"
+                  ]
+                },
+                "description": "Compare only these box values; needs axesReason."
+              },
+              "axesReason": {
+                "type": "string",
+                "minLength": 1
               }
             }
           },
           {
             "type": "object",
-            "required": ["na"],
-            "properties": { "na": { "type": "string", "minLength": 1, "description": "Why this design node has no element on the page." } }
+            "required": [
+              "na"
+            ],
+            "properties": {
+              "na": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Why this design node has no element on the page."
+              }
+            }
           }
         ]
       }
@@ -48,13 +95,29 @@
         "minProperties": 1,
         "maxProperties": 1,
         "properties": {
-          "hover": { "type": "string" },
-          "click": { "type": "string" },
-          "press": { "type": "string", "description": "Hover, then hold the mouse button down." },
-          "focus": { "type": "string" },
-          "scroll": { "type": "string" },
-          "style": { "type": "string", "description": "CSS added to the page, e.g. to hide a live clock, or to break the page on purpose for a falsification run." },
-          "wait": { "type": "number" }
+          "hover": {
+            "type": "string"
+          },
+          "click": {
+            "type": "string"
+          },
+          "press": {
+            "type": "string",
+            "description": "Hover, then hold the mouse button down."
+          },
+          "focus": {
+            "type": "string"
+          },
+          "scroll": {
+            "type": "string"
+          },
+          "style": {
+            "type": "string",
+            "description": "CSS added to the page, e.g. to hide a live clock, or to break the page on purpose for a falsification run."
+          },
+          "wait": {
+            "type": "number"
+          }
         }
       }
     },
@@ -63,44 +126,121 @@
       "description": "Regions left out of the pixel stage, each with its reason. Text nodes are masked by default (maskText).",
       "items": {
         "type": "object",
-        "required": ["reason"],
+        "required": [
+          "reason"
+        ],
         "properties": {
-          "node": { "type": "string" },
+          "node": {
+            "type": "string"
+          },
           "rect": {
             "type": "object",
-            "properties": { "x": { "type": "number" }, "y": { "type": "number" }, "width": { "type": "number" }, "height": { "type": "number" } }
+            "properties": {
+              "x": {
+                "type": "number"
+              },
+              "y": {
+                "type": "number"
+              },
+              "width": {
+                "type": "number"
+              },
+              "height": {
+                "type": "number"
+              }
+            }
           },
-          "reason": { "type": "string", "minLength": 1 }
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          }
         }
       }
     }
   },
   "properties": {
-    "feature": { "type": "string" },
-    "tree": { "type": "string", "description": "Path of the tree, relative to this file." },
-    "url": { "type": "string" },
+    "feature": {
+      "type": "string"
+    },
+    "tree": {
+      "type": "string",
+      "description": "Path of the tree, relative to this file."
+    },
+    "url": {
+      "type": "string"
+    },
     "viewport": {
       "type": "object",
-      "properties": { "width": { "type": "number" }, "height": { "type": "number" } }
+      "properties": {
+        "width": {
+          "type": "number"
+        },
+        "height": {
+          "type": "number"
+        }
+      }
     },
-    "rootSelector": { "type": "string", "description": "The element that corresponds to the tree's root." },
-    "nodes": { "$ref": "#/$defs/nodes" },
-    "before": { "$ref": "#/$defs/steps" },
-    "settleMs": { "type": "number", "default": 300 },
-    "masks": { "$ref": "#/$defs/masks" },
-    "maskText": { "type": "boolean", "default": true },
-    "pixels": { "type": "boolean", "default": true, "description": "false only when the source has no reference image at all." },
+    "rootSelector": {
+      "type": "string",
+      "description": "The element that corresponds to the tree's root."
+    },
+    "nodes": {
+      "$ref": "#/$defs/nodes"
+    },
+    "before": {
+      "$ref": "#/$defs/steps"
+    },
+    "settleMs": {
+      "type": "number",
+      "default": 300
+    },
+    "masks": {
+      "$ref": "#/$defs/masks"
+    },
+    "maskText": {
+      "type": "boolean",
+      "default": true
+    },
+    "pixels": {
+      "type": "boolean",
+      "default": true,
+      "description": "false only when the source has no reference image at all."
+    },
     "tolerance": {
       "type": "object",
       "properties": {
-        "px": { "type": "number", "default": 0.5 },
-        "textPx": { "type": "number", "default": 1 },
-        "colour": { "type": "number", "default": 2 },
-        "alpha": { "type": "number", "default": 0.02 },
-        "opacity": { "type": "number", "default": 0.01 },
-        "cell": { "type": "number", "default": 16 },
-        "cellMax": { "type": "number", "default": 0.1 },
-        "pixel": { "type": "number", "default": 48 }
+        "px": {
+          "type": "number",
+          "default": 0.5
+        },
+        "textPx": {
+          "type": "number",
+          "default": 1
+        },
+        "colour": {
+          "type": "number",
+          "default": 2
+        },
+        "alpha": {
+          "type": "number",
+          "default": 0.02
+        },
+        "opacity": {
+          "type": "number",
+          "default": 0.01
+        },
+        "cell": {
+          "type": "number",
+          "default": 16
+        },
+        "cellMax": {
+          "type": "number",
+          "default": 0.1
+        },
+        "pixel": {
+          "type": "number",
+          "default": 48
+        }
       }
     },
     "states": {
@@ -109,14 +249,30 @@
       "additionalProperties": {
         "type": "object",
         "properties": {
-          "tree": { "type": "string" },
-          "url": { "type": "string" },
-          "viewport": { "type": "object" },
-          "rootSelector": { "type": "string" },
-          "nodes": { "$ref": "#/$defs/nodes" },
-          "before": { "$ref": "#/$defs/steps" },
-          "masks": { "$ref": "#/$defs/masks" },
-          "tolerance": { "type": "object" }
+          "tree": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "viewport": {
+            "type": "object"
+          },
+          "rootSelector": {
+            "type": "string"
+          },
+          "nodes": {
+            "$ref": "#/$defs/nodes"
+          },
+          "before": {
+            "$ref": "#/$defs/steps"
+          },
+          "masks": {
+            "$ref": "#/$defs/masks"
+          },
+          "tolerance": {
+            "type": "object"
+          }
         }
       }
     },
@@ -124,10 +280,22 @@
       "type": "object",
       "description": "Phase 3: the design font against the shipped one.",
       "properties": {
-        "design": { "type": "string" },
-        "shipped": { "type": "string" },
-        "strategy": { "enum": ["embedded", "metric-match", "calibrated-tokens"] },
-        "note": { "type": "string" }
+        "design": {
+          "type": "string"
+        },
+        "shipped": {
+          "type": "string"
+        },
+        "strategy": {
+          "enum": [
+            "embedded",
+            "metric-match",
+            "calibrated-tokens"
+          ]
+        },
+        "note": {
+          "type": "string"
+        }
       }
     },
     "gaps": {
@@ -135,8 +303,22 @@
       "description": "What the source cannot express or the page cannot produce, with the fallback. Reproduced in the report.",
       "items": {
         "type": "object",
-        "required": ["what", "reason", "fallback"],
-        "properties": { "what": { "type": "string" }, "reason": { "type": "string" }, "fallback": { "type": "string" } }
+        "required": [
+          "what",
+          "reason",
+          "fallback"
+        ],
+        "properties": {
+          "what": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "fallback": {
+            "type": "string"
+          }
+        }
       }
     }
   }

@@ -11,6 +11,8 @@ import path from 'node:path';
 const SHAPES = new Set(['VECTOR', 'ELLIPSE', 'RECTANGLE', 'LINE', 'STAR', 'POLYGON', 'REGULAR_POLYGON', 'BOOLEAN_OPERATION', 'TEXT']);
 
 const args = parseArgs(process.argv.slice(2));
+// Design text style ids to their names ("b 16 for grey solid"), so a text node says which style it uses.
+let styleNames = {};
 if (!args.from || !args.out) usage();
 const outPath = path.resolve(args.out);
 const refPath = path.resolve(args['image-out'] ?? outPath.replace(/\.tree\.json$|\.json$/, '') + '.ref.png');
@@ -44,6 +46,7 @@ async function fromExport() {
     const png = Buffer.from(withPng.png.replace(/^data:image\/png;base64,/, ''), 'base64');
     fs.mkdirSync(path.dirname(refPath), { recursive: true });
     fs.writeFileSync(refPath, png);
+    styleNames = Object.fromEntries(Object.entries(doc.styles ?? {}).map(([k, v]) => [k.split(',')[0], v?.name]));
     const tree = normalize(hit.node, hit.chain, { kind: 'figma-export', ref: `${path.basename(file)}#${hit.node.id}`, exportedAt: doc.meta?.exportedAt });
     placeImage(tree, hit.node, withPng, pngSize(png));
     return tree;
@@ -60,6 +63,7 @@ async function fromApi() {
   if (args.input) {
     const saved = JSON.parse(fs.readFileSync(path.resolve(args.input), 'utf8'));
     document = saved.nodes?.[id]?.document ?? saved.document ?? saved;
+    styleNames = Object.fromEntries(Object.entries(saved.nodes?.[id]?.styles ?? {}).map(([k, v]) => [k, v?.name]));
     if (!args.image) usage('an offline figma-api run needs --image <png rendered by /v1/images at --scale>');
     png = fs.readFileSync(path.resolve(args.image));
   } else {
@@ -70,6 +74,7 @@ async function fromApi() {
     const base = `https://api.figma.com/v1`;
     const nodes = await getJson(`${base}/files/${args.key}/nodes?ids=${encodeURIComponent(id)}`, headers);
     document = nodes.nodes?.[id]?.document;
+    styleNames = Object.fromEntries(Object.entries(nodes.nodes?.[id]?.styles ?? {}).map(([k, v]) => [k, v?.name]));
     if (!document) fail(`node ${id} not returned by the API`);
     const images = await getJson(`${base}/images/${args.key}?ids=${encodeURIComponent(id)}&format=png&scale=${scale}`, headers);
     const url = images.images?.[id];
@@ -149,7 +154,8 @@ function describe(node, parent, rootBox, visible, insideBoolean) {
     required: visible && !node.isMask && !insideBoolean && node.id !== undefined && (SHAPES.has(node.type) || paints) && box.width > 0 && box.height > 0,
     source: 'design',
   };
-  if (parent === null) out.required = false;
+  // The root is the element the spec's rootSelector names; it is required too when it paints itself.
+  if (parent === null) out.required = visible && paints;
   if (render) out.render = { x: round(render.x - rootBox.x), y: round(render.y - rootBox.y), width: round(render.width), height: round(render.height) };
   if (solid) out.fill = rgba(solid.color, (solid.color.a ?? 1) * (solid.opacity ?? 1));
   else if (fills.length) out.fillKind = fills.map((f) => f.type).join(',');
@@ -177,8 +183,10 @@ function text(node) {
   if (letterSpacingPx === undefined && ls && typeof ls === 'object') {
     letterSpacingPx = ls.unit === 'PIXELS' ? ls.value : ls.unit === 'PERCENT' && fontSize ? (fontSize * ls.value) / 100 : undefined;
   }
+  const styleId = node.textStyleId ?? node.styles?.text;
   return {
     characters: node.characters,
+    styleName: typeof styleId === 'string' ? styleNames[styleId.split(',')[0]] ?? styleNames[styleId] : undefined,
     family: st.fontFamily ?? node.fontName?.family,
     style: node.fontName?.style ?? st.fontPostScriptName,
     fontSize,

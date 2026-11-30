@@ -28,12 +28,12 @@ const scale = tree.source?.scale ?? 1;
 const map = spec.nodes ?? {};
 const byId = new Map(tree.nodes.map((n) => [n.id, n]));
 const rows = [];
+const short = (name) => (String(name ?? '').length > 40 ? `${String(name).slice(0, 39)}…` : String(name ?? ''));
 const add = (check, node, expected, actual, status, note = '') =>
-  rows.push({ check, id: node?.id ?? '', name: node?.name ?? '', expected: String(expected ?? ''), actual: String(actual ?? ''), status, note });
+  rows.push({ check, id: node?.id ?? '', name: short(node?.name), expected: String(expected ?? ''), actual: String(actual ?? ''), status, note });
 
 // ---------- coverage ----------
 for (const node of tree.nodes) {
-  if (node.id === tree.root.id) continue;
   const entry = map[node.id];
   if (entry === undefined) {
     if (node.required) add('coverage', node, 'mapped or n/a', 'unmapped', 'FAIL', `${node.type} ${box(node)}`);
@@ -64,13 +64,19 @@ try {
 
   const entries = Object.entries(map)
     .filter(([id, e]) => byId.has(id) && !(typeof e === 'object' && 'na' in e))
-    .map(([id, e]) => [id, typeof e === 'string' ? e : e.selector, byId.get(id).type === 'TEXT']);
+    .map(([id, e]) => {
+      const n = byId.get(id);
+      // A text node that grows only in height has the box its column gives it, not the width of its ink.
+      const text = n.type === 'TEXT' ? (n.text?.autoResize === 'WIDTH_AND_HEIGHT' ? 'ink' : 'column') : null;
+      return [id, typeof e === 'string' ? e : e.selector, text];
+    });
   const measured = await root.evaluate(measure, entries);
 
   // ---------- geometry ----------
   const r = measured.root;
+  const rootSkip = typeof map[tree.root.id] === 'object' ? map[tree.root.id].skip?.geometry : undefined;
   const rootOk = Math.abs(r.width - tree.root.width) <= tol.px && Math.abs(r.height - tree.root.height) <= tol.px;
-  add('geometry', tree.root, `${tree.root.width}x${tree.root.height}`, `${fmt(r.width)}x${fmt(r.height)}`, rootOk ? 'PASS' : 'FAIL', 'root size');
+  add('geometry', tree.root, `${tree.root.width}x${tree.root.height}`, `${fmt(r.width)}x${fmt(r.height)}`, rootSkip ? 'SKIP' : rootOk ? 'PASS' : 'FAIL', rootSkip ?? 'root size');
   for (const [id] of entries) {
     const node = byId.get(id);
     const m = measured.nodes[id];
@@ -82,8 +88,13 @@ try {
     const limit = node.type === 'TEXT' ? tol.textPx : tol.px;
     const skip = entry.skip ?? {};
     if (!skip.geometry) {
-      const d = Math.max(Math.abs(m.x - node.x), Math.abs(m.y - node.y), Math.abs(m.width - node.width), Math.abs(m.height - node.height));
-      add('geometry', node, box(node), box(m), d <= limit ? 'PASS' : 'FAIL', `max delta ${fmt(d)}px, limit ${limit}`);
+      // `axes` limits the comparison, e.g. to x, y and height for a title that fills its row in the design
+      // and shrinks to its words on the page; it needs a reason like every other exception.
+      const axes = entry.axes ?? ['x', 'y', 'width', 'height'];
+      if (entry.axes && !entry.axesReason) add('geometry', node, 'axes with a reason', 'no axesReason', 'FAIL');
+      const d = Math.max(...axes.map((a) => Math.abs(m[a] - node[a])));
+      const note = `max delta ${fmt(d)}px, limit ${limit}${entry.axes ? `; compared ${axes.join(', ')} only: ${entry.axesReason}` : ''}`;
+      add('geometry', node, box(node), box(m), d <= limit ? 'PASS' : 'FAIL', note);
     } else add('geometry', node, box(node), box(m), 'SKIP', skip.geometry);
     styleChecks(node, m, entry, skip);
   }
@@ -210,7 +221,7 @@ function parseColour(s) {
 function measure(rootEl, list) {
   const rr = rootEl.getBoundingClientRect();
   const nodes = {};
-  for (const [id, selector, isText] of list) {
+  for (const [id, selector, text] of list) {
     let el;
     try {
       if (!selector || selector === ':scope') el = rootEl;
@@ -226,16 +237,19 @@ function measure(rootEl, list) {
     }
     let r = el.getBoundingClientRect();
     const s = getComputedStyle(el);
-    if (isText) {
-      // The ink's width, the line boxes' height: what a Figma text node's box is.
+    if (text) {
+      // What a Figma text node's box is: its line boxes in height, and in width either its ink (a node
+      // that grows with its words) or its column (a node that only grows downwards).
       const range = document.createRange();
       range.selectNodeContents(el);
       const tr = range.getBoundingClientRect();
+      const rects = [...range.getClientRects()].filter((q) => q.width > 0);
       const lh = parseFloat(s.lineHeight);
-      if (tr.width > 0) {
-        const lines = new Set([...range.getClientRects()].filter((q) => q.width > 0).map((q) => Math.round(q.top))).size || 1;
-        const lead = Number.isFinite(lh) ? (lh - tr.height / lines) / 2 : 0;
-        r = { left: tr.left, top: tr.top - lead, width: tr.width, height: Number.isFinite(lh) ? lh * lines : tr.height };
+      if (tr.width > 0 && rects.length) {
+        const lines = new Set(rects.map((q) => Math.round(q.top))).size;
+        const lead = Number.isFinite(lh) ? (lh - rects[0].height) / 2 : 0;
+        const box = text === 'ink' ? tr : r;
+        r = { left: box.left, top: tr.top - lead, width: box.width, height: Number.isFinite(lh) ? lh * lines : tr.height };
       }
     }
     nodes[id] = {
