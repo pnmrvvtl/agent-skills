@@ -106,8 +106,11 @@ otherwise the test proves the animation is off.
   placement is the geometry check's job and runs with exact numbers
 - it splits the root into 16px regions and fails any region with more than 10% differing pixels, so
   a wrong icon cannot hide inside a large, mostly correct component
-- text boxes are masked by default, because the design tool and the browser rasterise text
-  differently; text is held by its metrics instead
+- text in the page's own face is compared, tolerant of one CSS pixel of anti-aliasing, and line by line
+  (ink start and end per line); only text the design drew in another face is masked and held by its
+  metrics
+- every picture in the block is loaded and decoded first, and the block is scrolled to again just before
+  the screenshot, since pictures loading above it move it
 - `compare.png` shows design | page | differences side by side, failing regions outlined
 
 Mask genuinely dynamic regions (timestamps, avatars, photos seeded from real data) with a `masks`

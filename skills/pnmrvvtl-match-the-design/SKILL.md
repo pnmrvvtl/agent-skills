@@ -50,6 +50,11 @@ Do not quietly degrade to screenshots of the frame.
 
 ## Phase 1 — Extract the tree
 
+Put **the design's own content** into the page before comparing: the same words, the same number of
+rows and tabs, the same photos (upload the design's crops). Content that differs makes every text and
+picture row an exception and the comparison proves little. When the content cannot be authored, a `run`
+step in the spec can set it in the page before measuring.
+
 Run the adapter from the scripts folder of this skill. It writes:
 
 - `design/<feature>.tree.json` — the root and every node under it: box relative to the root, fill,
@@ -92,10 +97,17 @@ ink. The spec also holds the tolerance budget, the font decision and the gaps (P
 ## Phase 3 — Resolve what cannot be matched, explicitly
 
 **Font.** If the design's family or weight cannot ship as drawn (a custom face, a calibrated weight
-scale), record the shipped value as an `expect` override with its reason, per text role. Text regions
-are masked from the pixel stage by default because rasterisers differ; text is held by its metrics
-(size, line height, letter spacing, weight, box) instead. Prefer the project's tokens over a measured
-number: the override names the token.
+scale), record the shipped value as an `expect` override with its reason, per text role. Prefer the
+project's tokens over a measured number: the override names the token.
+
+**Text is compared, not masked, wherever the design uses the page's own face.** A once-masked text region
+let a paragraph that wrapped differently pass, because its box had the same height. So: text in the same
+face is compared in pixels (tolerant of one CSS pixel of anti-aliasing) and **line by line**: the gate
+reads where each line's ink starts and ends in the design and on the page, and a different wrap or a
+letter-spacing drift fails with the line number. Only text the design drew in another face (Poppins
+shipped as a custom face) is masked, and then held by its metrics. Calibrate letter spacing against those
+line widths, not by formula: run the gate with candidate values in a `before` style step and keep the one
+whose lines match.
 
 **Properties the source cannot express.** List them in `gaps`, each with its fallback and why. They
 go into the report verbatim.
@@ -113,6 +125,7 @@ Defaults, set in the spec's `tolerance` and tightened on request:
 | `cell` | 16 | pixel region size, CSS px |
 | `cellMax` | 0.1 | share of differing pixels a region may have |
 | `pixel` | 48 | per-channel difference that makes a pixel differ |
+| `linePx` | 2 | where a text line's ink starts or ends, design against page |
 
 Anything outside budget is a failure, not "close enough". Never raise a budget to get a pass; record a
 named `expect`, `skip` or mask with its measured number and cause instead.

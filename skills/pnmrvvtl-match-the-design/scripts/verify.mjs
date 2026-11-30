@@ -23,7 +23,7 @@ const tree = readJson(treePath);
 const url = args.url ?? spec.url ?? fail('no --url and no "url" in the spec');
 const out = path.resolve(args.out ?? `design-parity-${stateName}`);
 fs.mkdirSync(out, { recursive: true });
-const tol = { px: 0.5, textPx: 1, colour: 2, alpha: 0.02, opacity: 0.01, cell: 16, cellMax: 0.1, pixel: 48, ...base.tolerance, ...spec.tolerance };
+const tol = { px: 0.5, textPx: 1, linePx: 2, colour: 2, alpha: 0.02, opacity: 0.01, cell: 16, cellMax: 0.1, pixel: 48, ...base.tolerance, ...spec.tolerance };
 const scale = tree.source?.scale ?? 1;
 const map = spec.nodes ?? {};
 const byId = new Map(tree.nodes.map((n) => [n.id, n]));
@@ -56,11 +56,20 @@ try {
   const page = await context.newPage();
   await page.goto(url, { waitUntil: 'load', timeout: 120000 });
   const root = page.locator(spec.rootSelector ?? fail('spec has no rootSelector')).first();
+  // Scrolled to first: a lazy picture has no size, and the block no height, until it is near the viewport.
+  await root.waitFor({ state: 'attached', timeout: 30000 });
+  await root.scrollIntoViewIfNeeded();
   await root.waitFor({ state: 'visible', timeout: 30000 });
   await page.addStyleTag({ content: '*,*::before,*::after{transition:none!important;animation:none!important;caret-color:transparent!important}' });
   await root.scrollIntoViewIfNeeded();
   for (const step of spec.before ?? []) await runStep(page, step);
   await page.waitForTimeout(Number(spec.settleMs ?? 300));
+  // Every picture in the block loaded and decoded, so the screenshot is not of a half-drawn photo.
+  await root.evaluate((el) => Promise.all([...el.querySelectorAll('img')].map((img) => {
+    img.loading = 'eager';
+    return (img.complete ? Promise.resolve() : new Promise((done) => { img.onload = done; img.onerror = done; }))
+      .then(() => img.decode?.().catch(() => {}));
+  })));
 
   const entries = Object.entries(map)
     .filter(([id, e]) => byId.has(id) && !(typeof e === 'object' && 'na' in e))
@@ -101,6 +110,9 @@ try {
 
   // ---------- pixels ----------
   if (spec.pixels !== false && tree.image?.crop) {
+    // Scrolled to again: pictures loading above it may have moved the block out of the viewport.
+    await root.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(200);
     // Clip on whole CSS pixels around the root; its fractional offset is undone when the images are aligned.
     const rb = await root.boundingBox();
     const clip = { x: Math.floor(rb.x), y: Math.floor(rb.y) };
@@ -113,9 +125,18 @@ try {
     if (!fs.existsSync(refFile)) {
       add('pixels', tree.root, refFile, 'reference image missing', 'FAIL', 're-run extract.mjs');
     } else {
+      // Text is masked only where the design's face is not the page's: two rasterisers of two fonts never
+      // agree. Where the face is the same, the text is compared like everything else, and line by line.
+      const face = (family) => String(family ?? '').split(',')[0].replace(/["']/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
       const masks = [];
-      if (spec.maskText !== false) {
-        for (const n of tree.nodes) if (n.type === 'TEXT' && n.visible) masks.push({ ...pick(n), why: 'text' });
+      const textLines = [];
+      for (const n of tree.nodes) {
+        if (n.type !== 'TEXT' || !n.visible) continue;
+        const m = measured.nodes[n.id];
+        const same = m && !m.error && face(n.text?.family) === face(m.fontFamily);
+        const mask = spec.maskText === true || (spec.maskText !== false && !same);
+        if (mask) masks.push({ ...pick(n), why: 'text in another face' });
+        else if (m && !m.error && n.text?.lineHeightPx) textLines.push({ id: n.id, ...pick(n), lh: n.text.lineHeightPx });
       }
       for (const m of spec.masks ?? []) {
         if (!m.reason) add('pixels', { id: m.node ?? 'rect' }, 'mask with a reason', 'no reason', 'FAIL');
@@ -134,10 +155,27 @@ try {
         bg: measured.background,
         tol,
         frac,
+        textLines,
       });
       fs.writeFileSync(path.join(out, 'reference.png'), Buffer.from(res.refB64, 'base64'));
       fs.writeFileSync(path.join(out, 'diff.png'), Buffer.from(res.heatB64, 'base64'));
       fs.writeFileSync(path.join(out, 'compare.png'), Buffer.from(res.compB64, 'base64'));
+      for (const t of res.lines) {
+        const node = byId.get(t.id);
+        const fmtLine = (l) => (l ? `${fmt(l.left)}..${fmt(l.right)}` : 'none');
+        if (t.design.length !== t.page.length) {
+          add('lines', node, `${t.design.length} lines`, `${t.page.length} lines`, 'FAIL', 'the words wrap differently');
+          continue;
+        }
+        const worst = t.design.reduce((acc, d, i) => {
+          const p = t.page[i];
+          const delta = Math.max(Math.abs(d.left - p.left), Math.abs(d.right - p.right));
+          return delta > acc.delta ? { delta, i } : acc;
+        }, { delta: 0, i: 0 });
+        const ok = worst.delta <= tol.linePx;
+        add('lines', node, t.design.map(fmtLine).join(' / '), t.page.map(fmtLine).join(' / '), ok ? 'PASS' : 'FAIL',
+          `${t.design.length} lines; worst line ${worst.i + 1} off by ${fmt(worst.delta)}px, limit ${tol.linePx}`);
+      }
       const bad = res.cells.filter((c) => c.ratio > tol.cellMax);
       for (const c of bad.slice(0, 20)) {
         const over = tree.nodes.filter((n) => n.visible && n.id !== tree.root.id && overlaps(n, c)).map((n) => n.name).slice(0, 4).join(', ');
@@ -248,7 +286,10 @@ function measure(rootEl, list) {
       if (tr.width > 0 && rects.length) {
         const lines = new Set(rects.map((q) => Math.round(q.top))).size;
         const lead = Number.isFinite(lh) ? (lh - rects[0].height) / 2 : 0;
-        const box = text === 'ink' ? tr : r;
+        // A column is the element's content box: its padding is not part of the text.
+        const pl = parseFloat(s.paddingLeft) || 0;
+        const pr = parseFloat(s.paddingRight) || 0;
+        const box = text === 'ink' ? tr : { left: r.left + pl, width: r.width - pl - pr };
         r = { left: box.left, top: tr.top - lead, width: box.width, height: Number.isFinite(lh) ? lh * lines : tr.height };
       }
     }
@@ -264,6 +305,7 @@ function measure(rootEl, list) {
       opacity: s.opacity,
       radius: [s.borderTopLeftRadius, s.borderTopRightRadius, s.borderBottomRightRadius, s.borderBottomLeftRadius].map((v) => parseFloat(v) || 0),
       fontSize: s.fontSize,
+      fontFamily: s.fontFamily,
       fontWeight: s.fontWeight,
       lineHeight: s.lineHeight,
       letterSpacing: s.letterSpacing,
@@ -282,7 +324,7 @@ function measure(rootEl, list) {
   return { root: { width: rr.width, height: rr.height }, nodes, background };
 }
 
-async function diffImages({ ref, act, crop, W, H, scale, masks, bg, tol, frac }) {
+async function diffImages({ ref, act, crop, W, H, scale, masks, bg, tol, frac, textLines }) {
   const load = (b64) => new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => resolve(img);
@@ -321,13 +363,42 @@ async function diffImages({ ref, act, crop, W, H, scale, masks, bg, tol, frac })
   // Position is the geometry check's job. Here the page is aligned to the design within one CSS pixel
   // first, so the regions report wrong shapes and missing ink rather than sub-pixel placement.
   const differs = (B, p) => Math.max(Math.abs(A[p] - B[p]), Math.abs(A[p + 1] - B[p + 1]), Math.abs(A[p + 2] - B[p + 2])) > tol.pixel;
+  // Text in the design's own face is compared too, but two renderers place a glyph's edge up to a pixel
+  // apart. Inside a text box a pixel differs only when nothing within one CSS pixel of it in the other image
+  // matches it: a word that has moved still shows, the renderers' anti-aliasing does not.
+  const textZone = new Uint8Array(w * h);
+  for (const t of textLines ?? []) {
+    const x0 = Math.max(0, Math.floor(t.x * scale));
+    const y0 = Math.max(0, Math.floor(t.y * scale));
+    const x1 = Math.min(w, Math.ceil((t.x + t.width) * scale));
+    const y1 = Math.min(h, Math.ceil((t.y + t.height) * scale));
+    for (let y = y0; y < y1; y += 1) textZone.fill(1, y * w + x0, y * w + x1);
+  }
+  const reach = Math.max(1, Math.round(scale));
+  const close = (P, p, Q, q) => Math.max(Math.abs(P[p] - Q[q]), Math.abs(P[p + 1] - Q[q + 1]), Math.abs(P[p + 2] - Q[q + 2])) <= tol.pixel;
+  const matchedNear = (P, p, Q, x, y) => {
+    for (let dy = -reach; dy <= reach; dy += 1) {
+      for (let dx = -reach; dx <= reach; dx += 1) {
+        const xx = x + dx;
+        const yy = y + dy;
+        if (xx >= 0 && yy >= 0 && xx < w && yy < h && close(P, p, Q, (yy * w + xx) * 4)) return true;
+      }
+    }
+    return false;
+  };
+  const differsAt = (B, i, x, y) => {
+    const p = i * 4;
+    if (!differs(B, p)) return false;
+    if (!textZone[i]) return true;
+    return !(matchedNear(A, p, B, x, y) && matchedNear(B, p, A, x, y));
+  };
   let shift = { x: 0, y: 0 };
   let best = Infinity;
   for (const sy of [0, -0.5, 0.5, -1, 1]) {
     for (const sx of [0, -0.5, 0.5, -1, 1]) {
       const D = drawActual(sx, sy);
       let n = 0;
-      for (let i = 0; i < w * h; i += 1) if (!masked[i] && differs(D, i * 4)) n += 1;
+      for (let i = 0; i < w * h; i += 1) if (!masked[i] && differs(D, i * 4) && !textZone[i]) n += 1;
       if (n < best) {
         best = n;
         shift = { x: sx, y: sy };
@@ -335,9 +406,41 @@ async function diffImages({ ref, act, crop, W, H, scale, masks, bg, tol, frac })
     }
   }
   const B = drawActual(shift.x, shift.y);
+
+  // Where the ink of each line of a text node starts and ends, in the design and on the page, within the
+  // design's line boxes. A different number of lines already fails the text box's height.
+  const inkLines = (D, t) => {
+    const out = [];
+    const x0 = Math.max(0, Math.floor(t.x * scale));
+    const x1 = Math.min(w, Math.ceil((t.x + t.width) * scale));
+    const count = Math.round(t.height / t.lh);
+    for (let k = 0; k < count; k += 1) {
+      const y0 = Math.max(0, Math.floor((t.y + k * t.lh) * scale));
+      const y1 = Math.min(h, Math.ceil((t.y + (k + 1) * t.lh) * scale));
+      if (y1 <= y0) break;
+      const lum = [];
+      for (let y = y0; y < y1; y += 1) for (let x = x0; x < x1; x += 1) { const p = (y * w + x) * 4; lum.push(0.3 * D[p] + 0.59 * D[p + 1] + 0.11 * D[p + 2]); }
+      const sorted = [...lum].sort((a, b) => a - b);
+      const ground = sorted[Math.floor(sorted.length / 2)];
+      let left = Infinity;
+      let right = -Infinity;
+      let i = 0;
+      for (let y = y0; y < y1; y += 1) {
+        for (let x = x0; x < x1; x += 1, i += 1) {
+          if (Math.abs(lum[i] - ground) > 80) { left = Math.min(left, x); right = Math.max(right, x + 1); }
+        }
+      }
+      if (right > left) out.push({ left: left / scale - t.x, right: right / scale - t.x });
+    }
+    return out;
+  };
+  const lines = (textLines ?? []).map((t) => ({ id: t.id, design: inkLines(A, t), page: inkLines(B, t) }));
+  // A strip narrower than half a region at the right or bottom edge joins the region beside it: a 1px
+  // sliver would turn one anti-aliased edge column into a large share of a tiny region.
   const cellPx = Math.max(1, Math.round(tol.cell * scale));
-  const cols = Math.ceil(w / cellPx);
-  const rowsN = Math.ceil(h / cellPx);
+  const cols = Math.max(1, Math.round(w / cellPx));
+  const rowsN = Math.max(1, Math.round(h / cellPx));
+  const cellOf = (x, y) => Math.min(Math.floor(y / cellPx), rowsN - 1) * cols + Math.min(Math.floor(x / cellPx), cols - 1);
   const counts = new Array(cols * rowsN).fill(0);
   const totals = new Array(cols * rowsN).fill(0);
   const [heatC, heatX] = canvas(w, h);
@@ -355,9 +458,9 @@ async function diffImages({ ref, act, crop, W, H, scale, masks, bg, tol, frac })
         heat.data[p + 2] = 255;
         continue;
       }
-      const cell = Math.floor(y / cellPx) * cols + Math.floor(x / cellPx);
+      const cell = cellOf(x, y);
       totals[cell] += 1;
-      if (differs(B, p)) {
+      if (differsAt(B, i, x, y)) {
         counts[cell] += 1;
         heat.data[p] = 230;
         heat.data[p + 1] = 30;
@@ -378,9 +481,11 @@ async function diffImages({ ref, act, crop, W, H, scale, masks, bg, tol, frac })
       const k = cy * cols + cx;
       if (!totals[k]) continue;
       const ratio = counts[k] / totals[k];
-      const cell = { x: (cx * cellPx) / scale, y: (cy * cellPx) / scale, w: Math.min(cellPx, w - cx * cellPx) / scale, h: Math.min(cellPx, h - cy * cellPx) / scale, ratio };
+      const cw = cx === cols - 1 ? w - cx * cellPx : cellPx;
+      const ch = cy === rowsN - 1 ? h - cy * cellPx : cellPx;
+      const cell = { x: (cx * cellPx) / scale, y: (cy * cellPx) / scale, w: cw / scale, h: ch / scale, ratio };
       cells.push(cell);
-      if (ratio > tol.cellMax) heatX.strokeRect(cx * cellPx + 0.5, cy * cellPx + 0.5, cellPx - 1, cellPx - 1);
+      if (ratio > tol.cellMax) heatX.strokeRect(cx * cellPx + 0.5, cy * cellPx + 0.5, cw - 1, ch - 1);
     }
   }
   const gap = Math.round(8 * scale);
@@ -392,7 +497,7 @@ async function diffImages({ ref, act, crop, W, H, scale, masks, bg, tol, frac })
   compX.drawImage(heatC, (w + gap) * 2, 0);
   const b64 = (c) => c.toDataURL('image/png').split(',')[1];
   cells.sort((a, b) => b.ratio - a.ratio);
-  return { cells, shift, refB64: b64(refC), heatB64: b64(heatC), compB64: b64(compC) };
+  return { cells, shift, lines, refB64: b64(refC), heatB64: b64(heatC), compB64: b64(compC) };
 }
 
 // ---------- helpers ----------
@@ -407,6 +512,8 @@ async function runStep(page, step) {
   else if (step.scroll) await page.locator(step.scroll).first().scrollIntoViewIfNeeded();
   else if (step.style) await page.addStyleTag({ content: step.style });
   else if (step.wait) await page.waitForTimeout(Number(step.wait));
+  // A script run in the page, e.g. to put the design's own words into the block before it is compared.
+  else if (step.run) await page.evaluate(step.run);
   else fail(`unknown before step ${JSON.stringify(step)}`);
 }
 

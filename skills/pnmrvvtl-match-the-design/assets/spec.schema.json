@@ -117,6 +117,10 @@
           },
           "wait": {
             "type": "number"
+          },
+          "run": {
+            "type": "string",
+            "description": "JavaScript run in the page, e.g. to put the design's own words into the block before it is measured."
           }
         }
       }
@@ -199,7 +203,7 @@
     },
     "maskText": {
       "type": "boolean",
-      "default": true
+      "description": "Unset: text is masked only where the design's face differs from the page's. true masks all text, false none."
     },
     "pixels": {
       "type": "boolean",
@@ -240,6 +244,10 @@
         "pixel": {
           "type": "number",
           "default": 48
+        },
+        "linePx": {
+          "type": "number",
+          "default": 2
         }
       }
     },
